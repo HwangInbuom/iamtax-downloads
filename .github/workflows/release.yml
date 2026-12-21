@@ -1,0 +1,40 @@
+# 설치 파일 올리기 (2026-12-21)
+# upload/* 가지에 release.json 과 쪼갠 파일(이름.part-aa, -ab …)을 올리면
+# 합쳐서 sha256 을 확인하고 GitHub Release 로 올린 뒤, 그 가지를 지운다.
+name: release
+on:
+  push:
+    branches: ['upload/**']
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: 합치고 확인
+        run: |
+          set -e
+          mkdir out
+          for f in $(jq -r '.files[].name' release.json); do
+            cat "$f".part-* > "out/$f"
+            want=$(jq -r --arg f "$f" '.files[] | select(.name==$f) | .sha256' release.json)
+            got=$(sha256sum "out/$f" | cut -d' ' -f1)
+            echo "$f $got"
+            [ "$want" = "$got" ] || { echo "sha256 다름: $f"; exit 1; }
+          done
+          ls -la out
+      - name: 릴리스 올리기
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          tag=$(jq -r .tag release.json)
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" out/* --clobber
+          else
+            gh release create "$tag" out/* --target main -t "$(jq -r .title release.json)" -n "$(jq -r .notes release.json)"
+          fi
+      - name: 올리기용 가지 지우기
+        if: success()
+        run: git push origin --delete "${GITHUB_REF_NAME}"
